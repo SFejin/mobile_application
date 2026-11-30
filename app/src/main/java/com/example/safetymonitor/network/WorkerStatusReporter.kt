@@ -24,11 +24,17 @@ open class WorkerStatusSender(
         WorkerApiClient(session.server, session.server.startsWith("http://")).reportStatus(session.token, request)
     }
 ) {
-    private data class Pending(val session: SosSession, val request: WorkerStatusRequest, val done: CompletableDeferred<Unit>)
+    private data class Pending(
+        val session: SosSession,
+        val request: WorkerStatusRequest,
+        val done: CompletableDeferred<Unit>,
+        val resetOf: HeartAssessment?
+    )
     private val queue = Channel<Pending>(Channel.UNLIMITED)
     private var running: SosSession? = null
     private var unsupported: SosSession? = null
     private var lastReported = 0L
+    private var confirmedHeart: Pair<SosSession, HeartAssessment>? = null
     private var stopping: Pair<SosSession, Deferred<Unit>>? = null
     private val mutable = MutableStateFlow("상태 보고 대기")
     val state = mutable.asStateFlow()
@@ -39,10 +45,15 @@ open class WorkerStatusSender(
                 try {
                     val session = item.session
                     if (currentSession() !== session || !session.valid() || session.isDevelopment || unsupported === session) continue
+                    if (item.resetOf != null && confirmedHeart != (session to item.resetOf)) continue
                     val result = send(session, item.request)
                     if (currentSession() === session) {
                         val request = item.request
                         val heart = request.heart
+                        if (heart != null && result.heart == heart && result.heartRateDataStatus != HeartRateDataStatus.NOT_RECEIVED &&
+                            result.monitoringStatus == request.monitoringStatus && result.reportedAt == request.reportedAt) {
+                            confirmedHeart = session to heart
+                        }
                         mutable.value = when {
                             result.monitoringStatus != request.monitoringStatus || result.reportedAt != request.reportedAt ->
                                 "상태 응답 불일치 · 서버 확인 필요"
@@ -71,7 +82,7 @@ open class WorkerStatusSender(
     }
 
     private fun enqueue(session: SosSession, status: MonitoringStatus, watch: WatchSnapshot? = null,
-        heart: HeartAssessment? = null): Deferred<Unit> {
+        heart: HeartAssessment? = null, resetOf: HeartAssessment? = null): Deferred<Unit> {
         val done = CompletableDeferred<Unit>()
         if (!session.valid() || session.isDevelopment || currentSession() !== session || unsupported === session) {
             done.complete(Unit)
@@ -81,7 +92,7 @@ open class WorkerStatusSender(
         lastReported = maxOf(now(), lastReported + 1)
         val request = WorkerStatusRequest(status, Instant.ofEpochMilli(lastReported),
             watch?.receivedAt?.let(Instant::ofEpochMilli), heart)
-        queue.trySend(Pending(session, request, done))
+        queue.trySend(Pending(session, request, done, resetOf))
         return done
     }
 
@@ -89,6 +100,7 @@ open class WorkerStatusSender(
         if (running === session) return
         running = session
         stopping = null
+        confirmedHeart = null
         mutable.value = if (session.isDevelopment) "개발 모드 · 서버 전송 없음"
             else if (unsupported === session) "서버 상태 보고 API 미지원 · SOS 이벤트 전송은 유지" else "상태 보고 중"
         enqueue(session, MonitoringStatus.RUNNING)
@@ -100,6 +112,14 @@ open class WorkerStatusSender(
 
     fun reportHeartTest(session: SosSession, heart: HeartAssessment) {
         if (running === session) enqueue(session, MonitoringStatus.RUNNING, heart = heart)
+    }
+
+    fun finishHeartTest(session: SosSession, test: HeartAssessment) {
+        if (running !== session || test.status != HeartRateStatus.DANGER) return
+        // The server rejects older observations. Advance by one millisecond so this
+        // clears the test without overriding a newer measurement from another client.
+        val reset = HeartAssessment(HeartRateStatus.NORMAL, test.measuredAt.plusMillis(1))
+        enqueue(session, MonitoringStatus.RUNNING, heart = reset, resetOf = test)
     }
 
     fun stop(session: SosSession): Deferred<Unit> {

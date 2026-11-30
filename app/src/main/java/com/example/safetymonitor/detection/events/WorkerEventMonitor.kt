@@ -33,7 +33,8 @@ object WorkerEventStore {
 class WorkerEventMonitor(private val feedback: SafetyCheckFeedback) {
     private var scope: CoroutineScope? = null
     private var binding: SosSession? = null
-    private var testSender: ((DetectedEvent) -> Unit)? = null
+    private data class PendingEvent(val record: WorkerEventRecord, val onSilenced: (() -> Unit)?)
+    private var testSender: ((VitalTestResult) -> Unit)? = null
     private var lastTestAt = 0L
     fun testVital(skin: Boolean) {
         val session = binding ?: return
@@ -42,9 +43,7 @@ class WorkerEventMonitor(private val feedback: SafetyCheckFeedback) {
         if (lastTestAt != 0L && now - lastTestAt < 10_000L) return
         lastTestAt = now
         val send = testSender ?: return
-        val result = runVitalTest(skin, System.currentTimeMillis())
-        result.heart?.let { WorkerStatusReporter.reportHeartTest(session, it) }
-        send(result.event)
+        send(runVitalTest(skin, System.currentTimeMillis()))
     }
     private val owned = mutableSetOf<Long>()
     fun bind(session: SosSession) {
@@ -54,16 +53,16 @@ class WorkerEventMonitor(private val feedback: SafetyCheckFeedback) {
         WorkerStatusReporter.start(session)
         val owner = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         scope = owner
-        val queue = Channel<WorkerEventRecord>(32)
-        fun send(event: DetectedEvent) {
+        val queue = Channel<PendingEvent>(32)
+        fun send(event: DetectedEvent, onSilenced: (() -> Unit)? = null) {
             val record = WorkerEventStore.add(event, Instant.now())
             owned.retainAll(WorkerEventStore.state.value.map { it.id }.toSet())
             owned.add(record.id)
-            if (!queue.trySend(record).isSuccess) WorkerEventStore.update(record.id, "전송 안 됨 · 대기열 가득 참")
+            if (!queue.trySend(PendingEvent(record, onSilenced)).isSuccess) WorkerEventStore.update(record.id, "전송 안 됨 · 대기열 가득 참")
         }
         owner.launch {
             try {
-                for (record in queue) {
+                for ((record, onSilenced) in queue) {
                     if (SosStore.session.value !== session) continue
                     WorkerEventStore.update(record.id, "전송 중")
                     var accepted = false
@@ -73,12 +72,20 @@ class WorkerEventMonitor(private val feedback: SafetyCheckFeedback) {
                     }
                     if (SosStore.session.value === session) {
                         WorkerEventStore.update(record.id, status)
-                        if (!session.isDevelopment) feedback.result(record.event, status, accepted)
+                        if (!session.isDevelopment) feedback.result(record.event, status, accepted, onSilenced)
                     }
                 }
             } finally { queue.cancel() }
         }
-        testSender = ::send
+        testSender = { test ->
+            val heart = test.heart
+            if (heart == null) {
+                send(test.event)
+            } else {
+                WorkerStatusReporter.reportHeartTest(session, heart)
+                send(test.event) { WorkerStatusReporter.finishHeartTest(session, heart) }
+            }
+        }
         val vital = VitalRule(EventSettings.state.value)
         val danger = DangerZoneRule(quickEntry = true)
         val zones = ZoneWorkChecks()
@@ -93,7 +100,7 @@ class WorkerEventMonitor(private val feedback: SafetyCheckFeedback) {
             if (!current()) return@respond
             val now = SystemClock.elapsedRealtime()
             val nearby = nearbyDangerBeacons(BeaconMonitoringStore.state.value, now)
-            zones.advance(now, nearby).forEach(::send)
+            zones.advance(now, nearby).forEach { send(it) }
             zones.respond(id, action, minutes, now, nearby)
             publishChecks()
         }
@@ -103,7 +110,7 @@ class WorkerEventMonitor(private val feedback: SafetyCheckFeedback) {
                 val snapshot = BeaconMonitoringStore.state.value
                 val nearby = nearbyDangerBeacons(snapshot, now)
                 danger.evaluate(snapshot, now).forEach { zones.approach(it, now) }
-                zones.advance(now, nearby).forEach(::send)
+                zones.advance(now, nearby).forEach { send(it) }
                 val watch = WatchDataRepository.state.value
                 val sample = watch.summary
                 val wallTime = System.currentTimeMillis()
@@ -114,7 +121,7 @@ class WorkerEventMonitor(private val feedback: SafetyCheckFeedback) {
                     lastSummaryTime = freshSummary.timestamp
                     val events = vital.evaluate(freshSummary, wallTime)
                     WorkerStatusReporter.sample(session, watch, vital.heartAssessment)
-                    events.forEach(::send)
+                    events.forEach { send(it) }
                 }
                 WorkerEventStore.heartStatus.value = if (freshSummary == null)
                     "심박수 수신 지연 · 판단 대기" else vital.heartStatus

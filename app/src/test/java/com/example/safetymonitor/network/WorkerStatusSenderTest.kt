@@ -104,6 +104,32 @@ class WorkerStatusSenderTest {
         } finally { owner.cancel() }
     }
 
+    @Test fun finishingHeartTestClearsOnlyTheMatchingConfirmedTest() = runBlocking {
+        val owner = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val session = session()
+            val test = HeartAssessment(HeartRateStatus.DANGER, Instant.ofEpochMilli(1000))
+            val sent = mutableListOf<HeartAssessment>()
+            val sender = WorkerStatusSender(owner, { session }, { 1000 }) { _, request ->
+                request.heart?.let(sent::add)
+                result(request)
+            }
+            sender.start(session)
+            sender.finishHeartTest(session, test)
+            assertTrue(sent.isEmpty())
+            sender.reportHeartTest(session, test)
+            sender.finishHeartTest(session, test)
+            sender.finishHeartTest(session, test)
+            assertEquals(listOf(test, HeartAssessment(HeartRateStatus.NORMAL, test.measuredAt.plusMillis(1))), sent)
+            val secondTest = test.copy(measuredAt = test.measuredAt.plusMillis(100))
+            val actual = secondTest.copy(measuredAt = secondTest.measuredAt.plusMillis(100))
+            sender.reportHeartTest(session, secondTest)
+            sender.sample(session, WatchSnapshot(), actual)
+            sender.finishHeartTest(session, secondTest)
+            assertEquals(listOf(secondTest, actual), sent.takeLast(2))
+        } finally { owner.cancel() }
+    }
+
     @Test fun queuedOldAccountReportsAreDiscarded() = runBlocking {
         val owner = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         try {

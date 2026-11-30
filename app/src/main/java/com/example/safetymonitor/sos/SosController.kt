@@ -28,8 +28,9 @@ class SosController(private val service: Service) {
         .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
         .build()
     private var alarmPlayer: MediaPlayer? = null
-    private var pendingSafetyReceipt = false
-    private var pendingReceiptReason = "낙상"
+    private data class Receipt(val reason: String, val onSilenced: (() -> Unit)? = null)
+    private var activeReceipt: Receipt? = null
+    private var pendingReceipt: Receipt? = null
     private val machine: SosStateMachine
     private var target: SosSession? = null
     private var timer: Job? = null
@@ -128,10 +129,8 @@ class SosController(private val service: Service) {
 
     @Suppress("DEPRECATION") // AudioAttributes keeps alarm vibration available on Android 8+.
     private fun startCountdownVibration() {
-        if (ReceiptAlarmStore.active.value != null) {
-            pendingSafetyReceipt = true
-            pendingReceiptReason = ReceiptAlarmStore.reason.value
-        }
+        pendingReceipt = activeReceipt
+        activeReceipt = null
         ReceiptAlarmStore.clear()
         releaseAlarmPlayer()
         runCatching {
@@ -145,9 +144,10 @@ class SosController(private val service: Service) {
         }
     }
 
-    private fun playReceiptSound(reason: String = "낙상") {
+    private fun playReceiptSound(receipt: Receipt = Receipt("낙상")) {
         releaseAlarmPlayer()
-        ReceiptAlarmStore.show(UUID.randomUUID().toString(), reason)
+        activeReceipt = receipt
+        ReceiptAlarmStore.show(UUID.randomUUID().toString(), receipt.reason)
         runCatching {
             val player = MediaPlayer.create(service, R.raw.sos_emergency_alarm, alarmAttributes,
                 AudioManager.AUDIO_SESSION_ID_GENERATE)
@@ -164,8 +164,11 @@ class SosController(private val service: Service) {
     }
 
     private fun silenceReceipt() {
+        val dismissed = activeReceipt
+        activeReceipt = null
         ReceiptAlarmStore.clear()
         releaseAlarmPlayer()
+        dismissed?.onSilenced?.invoke()
     }
 
     private fun releaseAlarmPlayer() {
@@ -187,23 +190,23 @@ class SosController(private val service: Service) {
         }
     }
 
-    internal fun playSafetyReceipt(reason: String) {
-        if (machine.state.phase == SosPhase.COUNTDOWN) {
-            pendingSafetyReceipt = true
-            pendingReceiptReason = reason
-        } else playReceiptSound(reason)
+    internal fun playSafetyReceipt(reason: String, onSilenced: (() -> Unit)?) {
+        val receipt = Receipt(reason, onSilenced)
+        if (machine.state.phase == SosPhase.COUNTDOWN) pendingReceipt = receipt
+        else playReceiptSound(receipt)
     }
 
     private fun flushSafetyReceipt() {
-        if (!pendingSafetyReceipt) return
-        pendingSafetyReceipt = false
-        playReceiptSound(pendingReceiptReason)
+        val receipt = pendingReceipt ?: return
+        pendingReceipt = null
+        playReceiptSound(receipt)
     }
 
     fun close() {
         ReceiptAlarmStore.onSilence = null
         ReceiptAlarmStore.clear()
-        pendingSafetyReceipt = false
+        pendingReceipt = null
+        activeReceipt = null
         if (machine.state.phase == SosPhase.COUNTDOWN) cancel(machine.state.incidentId)
         if (machine.state.phase == SosPhase.SENDING) {
             machine.finish(machine.state.incidentId, SosPhase.UNKNOWN,
