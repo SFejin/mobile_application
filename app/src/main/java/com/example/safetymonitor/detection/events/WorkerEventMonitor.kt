@@ -41,7 +41,10 @@ class WorkerEventMonitor(private val feedback: SafetyCheckFeedback) {
         val now = SystemClock.elapsedRealtime()
         if (lastTestAt != 0L && now - lastTestAt < 10_000L) return
         lastTestAt = now
-        testSender?.invoke(vitalTestEvent(skin, System.currentTimeMillis()))
+        val send = testSender ?: return
+        val result = runVitalTest(skin, System.currentTimeMillis())
+        result.heart?.let { WorkerStatusReporter.reportHeartTest(session, it) }
+        send(result.event)
     }
     private val owned = mutableSetOf<Long>()
     fun bind(session: SosSession) {
@@ -103,14 +106,19 @@ class WorkerEventMonitor(private val feedback: SafetyCheckFeedback) {
                 zones.advance(now, nearby).forEach(::send)
                 val watch = WatchDataRepository.state.value
                 val sample = watch.summary
-                if (sample != null && sample.timestamp != lastSummaryTime) {
-                    lastSummaryTime = sample.timestamp
-                    vital.evaluate(sample, System.currentTimeMillis()).forEach(::send)
-                    WorkerStatusReporter.sample(session, watch, vital.heartAssessment)
+                val wallTime = System.currentTimeMillis()
+                val freshSummary = sample?.takeIf {
+                    it.intervalMinutes == 5 && !it.stale(wallTime) && it.timestamp <= wallTime + 60_000
                 }
-                WorkerEventStore.heartStatus.value = if (sample == null || sample.stale(System.currentTimeMillis()) || sample.timestamp > System.currentTimeMillis() + 60_000 || sample.intervalMinutes != 5)
+                if (freshSummary != null && freshSummary.timestamp > (lastSummaryTime ?: Long.MIN_VALUE)) {
+                    lastSummaryTime = freshSummary.timestamp
+                    val events = vital.evaluate(freshSummary, wallTime)
+                    WorkerStatusReporter.sample(session, watch, vital.heartAssessment)
+                    events.forEach(::send)
+                }
+                WorkerEventStore.heartStatus.value = if (freshSummary == null)
                     "심박수 수신 지연 · 판단 대기" else vital.heartStatus
-                WorkerEventStore.skinStatus.value = if (sample == null || sample.stale(System.currentTimeMillis()) || sample.timestamp > System.currentTimeMillis() + 60_000 || sample.intervalMinutes != 5)
+                WorkerEventStore.skinStatus.value = if (freshSummary == null)
                     "손목·주변 온도 수신 지연 · 온도 판단 대기" else vital.skinStatus
                 publishChecks()
                 delay(1_000)

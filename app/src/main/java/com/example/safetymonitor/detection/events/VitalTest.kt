@@ -1,9 +1,12 @@
 package com.example.safetymonitor.detection.events
 
+import com.example.safetymonitor.network.HeartAssessment
 import com.example.safetymonitor.watch.WatchSummary
 
+internal data class VitalTestResult(val event: DetectedEvent, val heart: HeartAssessment?)
+
 /** Isolated synthetic windows; never overwrites watch data or production detector state. */
-fun vitalTestEvent(skin: Boolean, now: Long): DetectedEvent {
+internal fun runVitalTest(skin: Boolean, now: Long): VitalTestResult {
     val rule = VitalRule(EventSettings.fixedConfig)
     var result = emptyList<DetectedEvent>()
     for (i in 0..7) {
@@ -13,5 +16,9 @@ fun vitalTestEvent(skin: Boolean, now: Long): DetectedEvent {
             if (skin && i >= 6) 35.0 else 33.0, 25.0, 10, 10)
         result = rule.evaluate(sample, end)
     }
-    return result.single().let { it.copy(sender = it.sender + " · 테스트", description = "[테스트] " + it.description) }
+    val event = result.single()
+    return VitalTestResult(
+        event.copy(sender = event.sender + " · 테스트", description = "[테스트] " + event.description),
+        if (skin) null else checkNotNull(rule.heartAssessment)
+    )
 }

@@ -7,7 +7,7 @@ import org.junit.Test
 
 class WorkerProfileTest {
     @Test fun migrateOnlyTheOldDefaultServer() {
-        assertEquals("http://34.158.208.112:8081", SosServer.DEFAULT_SERVER)
+        assertEquals("https://safety-work.duckdns.org", SosServer.DEFAULT_SERVER)
         for (saved in listOf(null, "", "http://34.22.75.168:8081", " http://34.22.75.168:8081/ ")) {
             assertEquals(SosServer.DEFAULT_SERVER, SosServer.configuredAddress(saved))
         }

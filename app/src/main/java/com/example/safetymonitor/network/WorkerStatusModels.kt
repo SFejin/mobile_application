@@ -6,6 +6,7 @@ import java.time.Instant
 
 enum class MonitoringStatus { RUNNING, STOPPED }
 enum class HeartRateStatus { NORMAL, DANGER }
+enum class HeartRateDataStatus { NOT_RECEIVED, FRESH, STALE }
 
 data class HeartAssessment(val status: HeartRateStatus, val measuredAt: Instant)
 
@@ -34,7 +35,7 @@ data class WorkerStatusResult(
     val lastSeenAt: Instant,
     val watchLastSeenAt: Instant?,
     val heart: HeartAssessment?,
-    val heartRateDataStatus: String
+    val heartRateDataStatus: HeartRateDataStatus
 ) {
     companion object {
         internal fun fromJson(json: JSONObject): WorkerStatusResult {
@@ -47,7 +48,7 @@ data class WorkerStatusResult(
                 Instant.parse(json.getString("reportedAt")), Instant.parse(json.getString("lastSeenAt")),
                 optionalTime("watchLastSeenAt"),
                 if (status != null && measured != null) HeartAssessment(status, measured) else null,
-                json.getString("heartRateDataStatus")
+                HeartRateDataStatus.valueOf(json.getString("heartRateDataStatus"))
             )
         }
     }

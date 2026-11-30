@@ -100,6 +100,8 @@ class WorkerProfileApiTest {
             server(200, response) { api, captured ->
                 val result = runBlocking { api.reportStatus("worker-token", WorkerStatusRequest(MonitoringStatus.RUNNING, time, time, heart)) }
                 assertEquals(heart, result.heart)
+                assertEquals(if (heart == null) HeartRateDataStatus.NOT_RECEIVED else HeartRateDataStatus.FRESH,
+                    result.heartRateDataStatus)
                 val request = captured.get()
                 assertEquals("POST", request.method)
                 assertEquals("/api/worker/me/status", request.path)

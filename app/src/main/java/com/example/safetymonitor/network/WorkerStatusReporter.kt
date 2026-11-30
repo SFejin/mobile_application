@@ -27,6 +27,7 @@ open class WorkerStatusSender(
     private data class Pending(val session: SosSession, val request: WorkerStatusRequest, val done: CompletableDeferred<Unit>)
     private val queue = Channel<Pending>(Channel.UNLIMITED)
     private var running: SosSession? = null
+    private var unsupported: SosSession? = null
     private var lastReported = 0L
     private var stopping: Pair<SosSession, Deferred<Unit>>? = null
     private val mutable = MutableStateFlow("상태 보고 대기")
@@ -37,15 +38,31 @@ open class WorkerStatusSender(
             for (item in queue) {
                 try {
                     val session = item.session
-                    if (currentSession() !== session || !session.valid() || session.isDevelopment) continue
+                    if (currentSession() !== session || !session.valid() || session.isDevelopment || unsupported === session) continue
                     val result = send(session, item.request)
-                    if (currentSession() === session) mutable.value =
-                        if (result.monitoringStatus == item.request.monitoringStatus && result.reportedAt == item.request.reportedAt)
-                            "상태 보고 완료" else "상태 응답 불일치 · 서버 확인 필요"
+                    if (currentSession() === session) {
+                        val request = item.request
+                        val heart = request.heart
+                        mutable.value = when {
+                            result.monitoringStatus != request.monitoringStatus || result.reportedAt != request.reportedAt ->
+                                "상태 응답 불일치 · 서버 확인 필요"
+                            // When the request has no new assessment, the server can return an older one.
+                            heart == null -> "상태 보고 완료"
+                            result.heart != heart || result.heartRateDataStatus == HeartRateDataStatus.NOT_RECEIVED ->
+                                "심박 상태 응답 불일치 · 서버 확인 필요"
+                            result.heartRateDataStatus == HeartRateDataStatus.STALE ->
+                                "심박 상태 보고 완료 · 서버에서 측정값 만료 처리"
+                            heart.status == HeartRateStatus.DANGER -> "심박 위험 상태 보고 완료"
+                            else -> "심박 정상 상태 보고 완료"
+                        }
+                    }
                 } catch (e: CancellationException) { throw e
                 } catch (e: WorkerApiException) {
                     if (e.httpStatus == 401) item.session.invalidate()
-                    if (currentSession() === item.session) mutable.value = "상태 보고 거절 · HTTP ${e.httpStatus}"
+                    if (e.httpStatus == 404 || e.httpStatus == 405) unsupported = item.session
+                    if (currentSession() === item.session) mutable.value =
+                        if (unsupported === item.session) "서버 상태 보고 API 미지원 · SOS 이벤트 전송은 유지"
+                        else "상태 보고 거절 · HTTP ${e.httpStatus}"
                 } catch (_: IOException) {
                     if (currentSession() === item.session) mutable.value = "상태 보고 통신 오류 · 다음 새 상태에서 다시 전송"
                 } finally { item.done.complete(Unit) }
@@ -56,7 +73,7 @@ open class WorkerStatusSender(
     private fun enqueue(session: SosSession, status: MonitoringStatus, watch: WatchSnapshot? = null,
         heart: HeartAssessment? = null): Deferred<Unit> {
         val done = CompletableDeferred<Unit>()
-        if (!session.valid() || session.isDevelopment || currentSession() !== session) {
+        if (!session.valid() || session.isDevelopment || currentSession() !== session || unsupported === session) {
             done.complete(Unit)
             return done
         }
@@ -72,12 +89,17 @@ open class WorkerStatusSender(
         if (running === session) return
         running = session
         stopping = null
-        mutable.value = if (session.isDevelopment) "개발 모드 · 서버 전송 없음" else "상태 보고 중"
+        mutable.value = if (session.isDevelopment) "개발 모드 · 서버 전송 없음"
+            else if (unsupported === session) "서버 상태 보고 API 미지원 · SOS 이벤트 전송은 유지" else "상태 보고 중"
         enqueue(session, MonitoringStatus.RUNNING)
     }
 
     fun sample(session: SosSession, watch: WatchSnapshot, heart: HeartAssessment?) {
         if (running === session) enqueue(session, MonitoringStatus.RUNNING, watch, heart)
+    }
+
+    fun reportHeartTest(session: SosSession, heart: HeartAssessment) {
+        if (running === session) enqueue(session, MonitoringStatus.RUNNING, heart = heart)
     }
 
     fun stop(session: SosSession): Deferred<Unit> {

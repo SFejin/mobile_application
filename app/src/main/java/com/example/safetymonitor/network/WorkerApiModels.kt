@@ -52,15 +52,20 @@ data class WorkerInfo(
     val workerName: String,
     val sex: String?,
     val age: Int?,
-    val enabled: Boolean
+    val enabled: Boolean,
+    val loginLocked: Boolean = false,
+    val deleted: Boolean = false
 ) {
+    val available: Boolean get() = enabled && !loginLocked && !deleted
     companion object {
         internal fun fromJson(json: JSONObject): WorkerInfo = WorkerInfo(
             workerId = json.requiredLong("workerId"),
             workerName = json.requiredString("workerName"),
             sex = json.nullableString("sex"),
             age = json.nullableInt("age"),
-            enabled = json.requiredBoolean("enabled")
+            enabled = json.requiredBoolean("enabled"),
+            loginLocked = if (json.has("loginLocked")) json.requiredBoolean("loginLocked") else false,
+            deleted = if (json.has("deleted")) json.requiredBoolean("deleted") else false
         )
     }
 }

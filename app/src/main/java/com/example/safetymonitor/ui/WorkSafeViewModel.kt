@@ -364,6 +364,11 @@ class WorkSafeViewModel(application: Application) : AndroidViewModel(application
             val result = api(session).getProfile(session.token)
             if (!isCurrent(session)) return "계정이 변경되어 조회 결과를 적용하지 않았습니다."
             if (authenticatedSession() == null) return EXPIRED
+            if (result.workerId == session.workerId && !result.available) {
+                val message = "계정이 잠금·삭제 또는 비활성화 상태입니다. 관리자에게 확인해주세요."
+                invalidateAccount(session, message)
+                return message
+            }
             val loaded = try { result.toProfile(session.workerId) } catch (_: IllegalArgumentException) {
                 throw IOException("Invalid worker profile")
             }
@@ -423,7 +428,7 @@ class WorkSafeViewModel(application: Application) : AndroidViewModel(application
         }
         if (!isCurrent(session)) return@accountAction "계정이 변경되어 프로필 결과를 적용하지 않았습니다."
         if (authenticatedSession() == null) return@accountAction EXPIRED
-        if (updated.workerId != session.workerId || !updated.enabled) {
+        if (updated.workerId != session.workerId || !updated.available) {
             val message = "서버의 계정 정보가 일치하지 않거나 비활성화되었습니다. 관리자에게 확인 후 다시 로그인해주세요."
             invalidateAccount(session, message)
             return@accountAction message

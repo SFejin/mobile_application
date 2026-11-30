@@ -101,9 +101,13 @@ fun HomeScreen(
             WorkSafeButton("손목 온도 이상 테스트", { selectedTest = true }, enabled = !accountBusy && motion.monitoring)
             selectedTest?.let { skin ->
                 Text(if (skin) "손목 온도 테스트를 선택했습니다." else "심박수 테스트를 선택했습니다.")
+                if (!skin && !development) {
+                    Text("서버가 심박 상태 보고를 지원하면 작업자 목록의 마지막 심박 판정이 위험(DANGER)으로 바뀝니다. 테스트 계정에서 실행하세요.")
+                }
                 WorkSafeButton("테스트 실행", {
                     onTestVital(skin); selectedTest = null
-                    testNotice = "요청했습니다. 자동 알림 전송 기록을 확인하세요. 재실행 간격은 10초입니다."
+                    testNotice = if (skin || development) "요청했습니다. 자동 알림 전송 기록을 확인하세요. 재실행 간격은 10초입니다."
+                        else "요청했습니다. 자동 알림 카드에서 심박 상태 보고 결과와 이벤트 접수를 확인하세요. 재실행 간격은 10초입니다."
                 }, enabled = !accountBusy && motion.monitoring)
             }
             Text("작업 시간 초과 테스트: 진행 중인 작업을 1초 남기고, 이후 30초 무응답이면 실제 서버에 테스트 SOS가 전송됩니다.")

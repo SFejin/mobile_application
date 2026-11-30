@@ -11,7 +11,7 @@ import java.io.IOException
 class WorkerStatusSenderTest {
     private fun session() = SosSession("https://example.invalid", 7, "token", Instant.MAX)
     private fun result(r: WorkerStatusRequest) = WorkerStatusResult(r.monitoringStatus, r.reportedAt,
-        r.reportedAt, r.watchLastSeenAt, r.heart, if (r.heart == null) "NOT_RECEIVED" else "FRESH")
+        r.reportedAt, r.watchLastSeenAt, r.heart, if (r.heart == null) HeartRateDataStatus.NOT_RECEIVED else HeartRateDataStatus.FRESH)
 
     @Test fun startSampleStopStayOrderedAndStopCanBeAwaitedBeforeLogout() = runBlocking {
         val owner = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
@@ -56,6 +56,51 @@ class WorkerStatusSenderTest {
             assertFalse(session.valid())
             sender.stop(session).await()
             assertEquals(3, attempts)
+        } finally { owner.cancel() }
+    }
+
+    @Test fun acknowledgesHeartStatusOnlyWhenServerReturnsTheSubmittedAssessment() = runBlocking {
+        val owner = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val session = session()
+            val heart = HeartAssessment(HeartRateStatus.DANGER, Instant.ofEpochMilli(700))
+            var freshness = HeartRateDataStatus.FRESH
+            var serverHeart = heart
+            val sender = WorkerStatusSender(owner, { session }, { 1000 }) { _, request ->
+                result(request).copy(heart = serverHeart, heartRateDataStatus = freshness)
+            }
+            sender.start(session)
+            assertEquals("상태 보고 완료", sender.state.value)
+            sender.sample(session, WatchSnapshot(receivedAt = 800), heart)
+            assertEquals("심박 위험 상태 보고 완료", sender.state.value)
+            serverHeart = heart.copy(status = HeartRateStatus.NORMAL)
+            sender.sample(session, WatchSnapshot(receivedAt = 800), heart)
+            assertEquals("심박 상태 응답 불일치 · 서버 확인 필요", sender.state.value)
+            serverHeart = heart
+            freshness = HeartRateDataStatus.STALE
+            sender.sample(session, WatchSnapshot(receivedAt = 800), heart)
+            assertEquals("심박 상태 보고 완료 · 서버에서 측정값 만료 처리", sender.state.value)
+        } finally { owner.cancel() }
+    }
+
+    @Test fun heartTestReportsDangerWithoutPretendingAWatchWasSeen() = runBlocking {
+        val owner = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val session = session()
+            val heart = HeartAssessment(HeartRateStatus.DANGER, Instant.ofEpochMilli(1000))
+            val reports = mutableListOf<WorkerStatusRequest>()
+            val sender = WorkerStatusSender(owner, { session }, { 1000 }) { _, request ->
+                reports += request
+                result(request)
+            }
+            sender.start(session)
+            sender.reportHeartTest(session, heart)
+            assertEquals(2, reports.size)
+            val request = reports.last()
+            assertEquals(MonitoringStatus.RUNNING, request.monitoringStatus)
+            assertEquals(heart, request.heart)
+            assertNull(request.watchLastSeenAt)
+            assertEquals("심박 위험 상태 보고 완료", sender.state.value)
         } finally { owner.cancel() }
     }
 

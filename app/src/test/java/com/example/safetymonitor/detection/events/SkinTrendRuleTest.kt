@@ -25,7 +25,12 @@ class SkinTrendRuleTest {
         assertNull(rule.baseline)
     }
     @Test fun isolatedTestsProduceDistinctTestLabels() {
-        assertEquals("심박수 이상 SOS · 테스트", vitalTestEvent(false, 10_000_000).sender)
-        assertEquals("체온 이상 SOS · 테스트", vitalTestEvent(true, 10_000_000).sender)
+        val heart = runVitalTest(false, 10_000_000)
+        assertEquals("심박수 이상 SOS · 테스트", heart.event.sender)
+        assertEquals(com.example.safetymonitor.network.HeartRateStatus.DANGER, heart.heart?.status)
+        assertEquals(java.time.Instant.ofEpochMilli(10_000_000), heart.heart?.measuredAt)
+        val skin = runVitalTest(true, 10_000_000)
+        assertEquals("체온 이상 SOS · 테스트", skin.event.sender)
+        assertNull(skin.heart)
     }
 }
